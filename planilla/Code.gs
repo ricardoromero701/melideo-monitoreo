@@ -150,7 +150,7 @@ function foto_() {
       return { nombre: nom, notas: ult };
     });
 
-  return { ok: true, v: 2, ts: new Date().toISOString(), lotes: lot.lotes, grupos: lot.grupos, notas: notas, aplic: aplic,
+  return { ok: true, v: 3, hojas: ss.getSheets().map(function (x) { return x.getName(); }), ts: new Date().toISOString(), lotes: lot.lotes, grupos: lot.grupos, notas: notas, aplic: aplic,
     recetas: rec, ordenes: ord, moto: moto, hojasNotas: hojasNotas };
 }
 
@@ -206,6 +206,7 @@ function doPost(e) {
     SpreadsheetApp.flush();
     var resp = { ok: true, hechos: ok, errores: errores };
     if (body.foto) resp.foto = foto_();
+    if (body.leer) resp.datos = leerGenerico_(body.leer);
     return json_(resp);
   } catch (err) {
     return json_({ ok: false, error: String(err.message || err) });
@@ -282,6 +283,35 @@ function aplicarOp_(op) {
       if (vals[0] instanceof Date) shd.getRange(fd, 1).setNumberFormat('dd/mm/yy');
       sho.deleteRow(fm);
       return op.hoja + ' fila ' + fm + ' → ' + op.destino;
+    }
+    // ----- operaciones genéricas: la app puede hacer cambios nuevos sin tocar este script -----
+    case 'g_agregar': {            // {hoja, valores:[...], encabezado?:[...]} agrega un renglón al final
+      var sga = op.encabezado ? hoja_(op.hoja, op.encabezado) : ss.getSheetByName(op.hoja);
+      if (!sga) throw new Error('No existe la hoja "' + op.hoja + '"');
+      var fa = ultimaFilaConDatos_(sga, Math.max(op.valores.length, 1)) + 1;
+      if (fa > sga.getMaxRows()) sga.insertRowsAfter(sga.getMaxRows(), 20);
+      escribir_(sga, fa, 1, op.valores);
+      return op.hoja + ' fila ' + fa;
+    }
+    case 'g_poner': {              // {hoja, r, celdas?:[control], col, valores:[...]} cambia celdas de un renglón
+      var sgp = ss.getSheetByName(op.hoja);
+      if (!sgp) throw new Error('No existe la hoja "' + op.hoja + '"');
+      var fp = op.celdas ? buscarNota_(sgp, op.r, op.celdas) : op.r;
+      if (!fp) throw new Error('No encontré el renglón (¿lo cambiaron en la planilla?)');
+      escribir_(sgp, fp, op.col || 1, op.valores);
+      return op.hoja + ' fila ' + fp;
+    }
+    case 'g_borrar': {             // {hoja, r, celdas:[control]}
+      var sgb = ss.getSheetByName(op.hoja);
+      if (!sgb) throw new Error('No existe la hoja "' + op.hoja + '"');
+      var fgb = buscarNota_(sgb, op.r, op.celdas);
+      if (!fgb) return 'ya no estaba';
+      sgb.deleteRow(fgb);
+      return op.hoja + ' fila ' + fgb + ' borrada';
+    }
+    case 'g_hoja': {               // {hoja, encabezado:[...]}
+      hoja_(op.hoja, op.encabezado || []);
+      return op.hoja;
     }
     case 'nota_libre': {
       var nom2 = CFG.PREFIJO_NOTAS + op.hoja;
@@ -384,6 +414,26 @@ function yaHechos_() {
 }
 function registrar_(op, det) {
   SpreadsheetApp.getActive().getSheetByName(H.SYNC).appendRow([op.id, new Date(), op.t, String(det || '').slice(0, 200)]);
+}
+// valores: texto, número, o {d:'AAAA-MM-DD'} para fecha
+function escribir_(sh, fila, col, valores) {
+  var v = valores.map(function (x) { return x && typeof x === 'object' && x.d ? fecha_(x.d) : (x === null || x === undefined ? '' : x); });
+  sh.getRange(fila, col, 1, v.length).setValues([v]);
+  valores.forEach(function (x, j) { if (x && typeof x === 'object' && x.d) sh.getRange(fila, col + j).setNumberFormat('dd/mm/yy'); });
+}
+// lectura genérica: [{hoja, desde?, hasta?, cols?, ultimas?}] -> {hoja: [[...],...]} con número de fila adelante
+function leerGenerico_(pedidos) {
+  var ss = SpreadsheetApp.getActive(), out = {};
+  (pedidos || []).forEach(function (q) {
+    var sh = ss.getSheetByName(q.hoja);
+    if (!sh) { out[q.hoja] = null; return; }
+    var lr = sh.getLastRow(), cols = Math.min(q.cols || sh.getLastColumn() || 1, 50);
+    var desde = q.ultimas ? Math.max(2, lr - q.ultimas + 1) : (q.desde || 1);
+    var hasta = Math.min(q.hasta || lr, lr);
+    if (hasta < desde) { out[q.hoja] = []; return; }
+    out[q.hoja] = sh.getRange(desde, 1, hasta - desde + 1, cols).getValues().map(function (r, i) { return [desde + i].concat(r.map(s_)); });
+  });
+  return out;
 }
 function buscarNota_(sh, r, celdas) {
   var n = celdas.length;
