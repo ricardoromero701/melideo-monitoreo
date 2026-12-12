@@ -151,7 +151,59 @@ function foto_() {
     });
 
   return { ok: true, v: 3, hojas: ss.getSheets().map(function (x) { return x.getName(); }), ts: new Date().toISOString(), lotes: lot.lotes, grupos: lot.grupos, notas: notas, aplic: aplic,
-    recetas: rec, ordenes: ord, moto: moto, hojasNotas: hojasNotas };
+    recetas: rec, ordenes: ord, moto: moto, hojasNotas: hojasNotas, freat: leerFreat_() };
+}
+
+// ---------- Freatímetros (hoja "freat": un pozo por renglón, una fecha por columna) ----------
+var FREAT = 'freat';
+function colsFechaFreat_(sh) {
+  var lc = sh.getLastColumn();
+  var h = sh.getRange(1, 1, 1, lc).getValues()[0];
+  var cols = [];
+  for (var j = 4; j < lc; j++) if (h[j] instanceof Date) cols.push(j + 1);
+  return { h: h, cols: cols };
+}
+function leerFreat_() {
+  var sh = SpreadsheetApp.getActive().getSheetByName(FREAT);
+  if (!sh || sh.getLastRow() < 2) return null;
+  var info = colsFechaFreat_(sh), ult = info.cols.slice(-3);
+  var lr = sh.getLastRow(), lc = sh.getLastColumn();
+  var v = sh.getRange(1, 1, lr, lc).getValues();
+  var pozos = [];
+  for (var i = 1; i < v.length; i++) {
+    if (v[i][0] === '' || v[i][0] === null) continue;
+    pozos.push({ r: i + 1, nombre: s_(v[i][0]), alt: s_(v[i][1]), med: s_(v[i][3]),
+      ult: ult.map(function (cn) { var x = v[i][cn - 1]; return typeof x === 'number' ? Math.round(x * 10) / 10 : s_(x); }) });
+  }
+  return { fechas: ult.map(function (cn) { return s_(info.h[cn - 1]); }), pozos: pozos };
+}
+function cargarFreat_(f, valores) {
+  // f: 'AAAA-MM-DD'; valores: {fila: valor} (número o cuenta tipo 200-50-38)
+  var sh = SpreadsheetApp.getActive().getSheetByName(FREAT);
+  if (!sh) throw new Error('No existe la hoja freat');
+  var info = colsFechaFreat_(sh), d = fecha_(f), clave = s_(d), col = 0;
+  info.cols.forEach(function (cn) { if (s_(info.h[cn - 1]) === clave) col = cn; });
+  if (!col) {
+    var ultima = info.cols.length ? info.cols[info.cols.length - 1] : Math.max(sh.getLastColumn(), 4);
+    sh.insertColumnAfter(ultima);
+    col = ultima + 1;
+    sh.getRange(1, col).setValue(d).setNumberFormat('dd/mm/yy');
+    // la columna de diferencia (=+nueva-anterior) que estaba después de la última fecha pasa a comparar las dos últimas
+    var lr = sh.getLastRow(), fs = sh.getRange(1, col + 1, lr, 1).getFormulas();
+    var L = function (n) { var s = ''; while (n > 0) { var m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
+    for (var i = 1; i < lr; i++) if (/^=\+?[A-Z]+\d+-[A-Z]+\d+$/.test(fs[i][0])) sh.getRange(i + 1, col + 1).setFormula('=+' + L(col) + (i + 1) + '-' + L(ultima) + (i + 1));
+  }
+  var n = 0;
+  Object.keys(valores || {}).forEach(function (r) {
+    var x = String(valores[r]).trim().replace(',', '.');
+    if (x === '') return;
+    var cel = sh.getRange(Number(r), col);
+    if (/^-?\d+(\.\d+)?$/.test(x)) cel.setValue(Number(x));
+    else if (/^[\d.+\-*\/() ]+$/.test(x)) cel.setFormula('=' + x);
+    else cel.setValue(valores[r]);
+    n++;
+  });
+  return 'freat ' + clave + ': ' + n + ' pozos';
 }
 
 function leerLotes_() {
@@ -329,6 +381,9 @@ function aplicarOp_(op) {
       sgb.deleteRow(fgb);
       return op.hoja + ' fila ' + fgb + ' borrada';
     }
+    case 'freat': {
+      return cargarFreat_(op.f, op.valores);
+    }
     case 'g_hoja': {               // {hoja, encabezado:[...]}
       hoja_(op.hoja, op.encabezado || []);
       return op.hoja;
@@ -447,7 +502,7 @@ function leerGenerico_(pedidos) {
   (pedidos || []).forEach(function (q) {
     var sh = ss.getSheetByName(q.hoja);
     if (!sh) { out[q.hoja] = null; return; }
-    var lr = sh.getLastRow(), cols = Math.min(q.cols || sh.getLastColumn() || 1, 50);
+    var lr = sh.getLastRow(), cols = Math.min(q.cols || sh.getLastColumn() || 1, 120);
     var desde = q.ultimas ? Math.max(2, lr - q.ultimas + 1) : (q.desde || 1);
     var hasta = Math.min(q.hasta || lr, lr);
     if (hasta < desde) { out[q.hoja] = []; return; }

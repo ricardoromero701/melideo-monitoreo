@@ -1,7 +1,7 @@
 /* Melideo · Monitoreo — app offline que sincroniza con la planilla de Google. */
 (function () {
   'use strict';
-  var VERSION = '1.6';
+  var VERSION = '1.7';
   var PREF = 'Nota - ';
   var $ = function (s, el) { return (el || document).querySelector(s); };
   var $$ = function (s, el) { return Array.prototype.slice.call((el || document).querySelectorAll(s)); };
@@ -43,6 +43,7 @@
     var y = m[3].length === 2 ? '20' + m[3] : m[3];
     return y + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2);
   }
+  var HABLAR = 'Para hablar';
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function toast(t) { var d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.appendChild(d); setTimeout(function () { d.remove(); }, 2600); }
@@ -65,6 +66,17 @@
       var a = { id: op.rid, pend: true };
       Object.keys(op.campos).forEach(function (k) { a[k] = (k === 'fecha' || k === 'aplicar') ? isoACorta(op.campos[k]) : op.campos[k]; });
       f.aplic.push(a);
+    } else if (op.hoja === HABLAR && /^g_/.test(op.t)) {
+      f.hablar = f.hablar || [];
+      if (op.t === 'g_agregar') f.hablar.push({ con: op.valores[0], tema: op.valores[1], hecho: false, f: '', pend: true, oid: op.id });
+      else {
+        var hx = f.hablar.filter(function (x) { return op.r ? x.r === op.r : x.oid === op.oid; })[0];
+        if (hx && op.t === 'g_poner') { hx.hecho = !!op.valores[0]; hx.pend = true; }
+        if (hx && op.t === 'g_borrar') f.hablar.splice(f.hablar.indexOf(hx), 1);
+      }
+    } else if (op.t === 'freat') {
+      f.freatPend = f.freatPend || {};
+      Object.keys(op.valores).forEach(function (r) { f.freatPend[r] = { v: op.valores[r], f: isoACorta(op.f) }; });
     } else if (op.t === 'aplic_borrar') {
       f.aplic = f.aplic.filter(function (x) { return x.id !== op.rid; });
     } else if (op.t === 'aplic_mover') {
@@ -123,7 +135,7 @@
     return fetch(cfg.u, {
       method: 'POST', redirect: 'follow', signal: ctrl ? ctrl.signal : undefined,
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ k: cfg.k, ops: enviar, foto: true, v: VERSION })
+      body: JSON.stringify({ k: cfg.k, ops: enviar, foto: true, v: VERSION, leer: [{ hoja: HABLAR, cols: 4 }] })
     }).then(function (r) { return r.text(); }).then(function (txt) {
       var res;
       try { res = JSON.parse(txt); } catch (e) { throw new Error(/accounts\.google|Iniciar sesi|Sign in/i.test(txt) ? 'La planilla pide iniciar sesión: en Implementar, el acceso tiene que ser "Cualquier usuario"' : 'Respuesta rara de la planilla'); }
@@ -136,7 +148,12 @@
       });
       cola = cola.filter(function (o) { return !hechos[o.id]; });
       guardar('cola', cola); guardar('fallidas', fallidas);
-      if (res.foto) { foto = res.foto; guardar('foto', foto); rearmarMatchers(); }
+      if (res.foto) {
+        foto = res.foto;
+        var hb = res.datos && res.datos[HABLAR];
+        foto.hablar = (hb || []).filter(function (r) { return r[0] > 1 && (r[1] || r[2]); }).map(function (r) { return { r: r[0], con: r[1], tema: r[2], hecho: !!r[3], f: r[4] }; });
+        guardar('foto', foto); rearmarMatchers();
+      }
       ultimaSync = new Date().toISOString(); guardar('ultimaSync', ultimaSync);
       if ((res.errores || []).length) toast('Hay ' + res.errores.length + ' carga(s) con problema: ver ⚙︎');
     }).catch(function (e) {
@@ -190,6 +207,7 @@
       if (top.v === 'lote') return vLote(v, f, top.hoja);
       if (top.v === 'ajustes') return vAjustes(v, f);
       if (top.v === 'hojaNotas') return vHojaNotas(v, f, top.nombre);
+      if (top.v === 'freat') return vFreat(v, f);
     }
     ({ lotes: vLotes, aplic: vAplic, moto: vMoto, notas: vNotas, ordenes: vOrdenes })[st.tab](v, f);
   }
@@ -210,6 +228,7 @@
     var ls = f.lotes.filter(function (l) { return !q || (l.hoja + ' ' + l.alias + ' ' + l.cultivo).toLowerCase().indexOf(q) >= 0; });
     v.innerHTML = '<div class="fila"><input id="q" placeholder="Buscar lote…" value="' + esc(st.buscar) + '">' +
       '<button class="btn" id="varios" style="flex:0 0 auto">+ Nota a varios</button></div>' +
+      '<button class="btn sec full" id="freat" style="margin-top:8px">💧 Cargar freatímetros</button>' +
       '<div class="grid" style="margin-top:10px">' + ls.map(function (l) {
         var n = (f.notas[l.hoja] || [])[0];
         return '<div class="card tap lote" data-h="' + esc(l.hoja) + '"><b>' + esc(l.hoja) + '</b>' + (urg[l.hoja] ? '<span class="badge">' + urg[l.hoja] + '</span>' : '') +
@@ -220,6 +239,7 @@
     qi.addEventListener('input', function () { st.buscar = qi.value; var p = qi.selectionStart; render(); var n = $('#q'); n.focus(); n.setSelectionRange(p, p); });
     $$('.lote', v).forEach(function (c) { c.addEventListener('click', function () { ir({ v: 'lote', hoja: c.dataset.h }); }); });
     $('#varios').addEventListener('click', function () { notaVarios(f); });
+    $('#freat').addEventListener('click', function () { ir({ v: 'freat' }); });
   }
 
   // misma nota en varios lotes: grupos por cultivo + elección a mano
@@ -589,7 +609,19 @@
   // ---------- Notas (hojas libres) ----------
   function vNotas(v, f) {
     titulo('Melideo · Notas');
-    v.innerHTML = '<button class="btn full" id="hn">+ Hoja nueva</button><div style="height:10px"></div>' +
+    var hab = f.hablar || [], personas = [];
+    hab.forEach(function (x) { if (personas.indexOf(x.con) < 0) personas.push(x.con); });
+    var htmlHablar = '<h3 style="margin-top:4px">Para hablar con…</h3>' + ((base().v || 1) < 3 ? '<p class="vacio">Para usar esto falta pegar el script nuevo en la planilla.</p>' :
+      personas.map(function (pe) {
+        var its = hab.filter(function (x) { return x.con === pe; });
+        return '<div class="card hablar" style="margin-bottom:8px"><div class="l1h"><b>' + esc(pe) + '</b><button class="chip" data-mas="' + esc(pe) + '">+ tema</button></div>' +
+          its.map(function (x) {
+            var i = hab.indexOf(x);
+            return '<div class="item' + (x.hecho ? ' hecho' : '') + '"><button class="tic" data-i="' + i + '">' + (x.hecho ? '☑' : '☐') + '</button><span>' + esc(x.tema) + (x.pend ? ' ⏳' : '') + '</span><button class="x" data-i="' + i + '" aria-label="Borrar">✕</button></div>';
+          }).join('') + '</div>';
+      }).join('') + '<button class="btn sec full" id="hab">+ Para hablar con alguien</button>') +
+      '<h3>Hojas de notas</h3>';
+    v.innerHTML = htmlHablar + '<button class="btn full" id="hn">+ Hoja nueva</button><div style="height:10px"></div>' +
       (f.hojasNotas.length ? f.hojasNotas.map(function (h) {
         return '<div class="card tap hoja" data-n="' + esc(h.nombre) + '" style="margin-bottom:8px"><b>' + esc(h.nombre) + '</b><div class="sub">' +
           (h.notas[0] ? esc(h.notas[0].f) + ' · ' + esc(String(h.notas[0].texto).slice(0, 70)) : 'vacía') + '</div></div>';
@@ -607,6 +639,69 @@
       });
     });
     $$('.hoja', v).forEach(function (c) { c.addEventListener('click', function () { ir({ v: 'hojaNotas', nombre: c.dataset.n }); }); });
+    function ctrl(x) { return x.r ? { r: x.r, celdas: [x.con, x.tema] } : null; }
+    $$('.hablar .tic', v).forEach(function (b) {
+      b.addEventListener('click', function () {
+        var x = hab[+b.dataset.i], c = ctrl(x);
+        if (!c) { toast('Esperá a que suba'); return; }
+        encolar({ t: 'g_poner', hoja: HABLAR, r: c.r, celdas: c.celdas, col: 3, valores: [x.hecho ? '' : '✓'] });
+        render();
+      });
+    });
+    $$('.hablar .x', v).forEach(function (b) {
+      var conf = false;
+      b.addEventListener('click', function () {
+        var x = hab[+b.dataset.i], c = ctrl(x);
+        if (!c) { toast('Esperá a que suba'); return; }
+        if (!conf) { conf = true; b.textContent = '¿Borrar?'; b.classList.add('conf'); return; }
+        encolar({ t: 'g_borrar', hoja: HABLAR, r: c.r, celdas: c.celdas });
+        render();
+      });
+    });
+    function nuevoHablar(con) {
+      modal('<h2>Para hablar con…</h2><label>Con quién</label><input id="hc" list="dl_pe" placeholder="Ej: Leo" value="' + esc(con || '') + '">' +
+        '<datalist id="dl_pe">' + personas.map(function (x) { return '<option value="' + esc(x) + '">'; }).join('') + '</datalist>' +
+        '<label>Temas (uno por renglón)</label><textarea id="ht" placeholder="insumos&#10;densidad&#10;llaves campo"></textarea>' +
+        '<div class="fila" style="margin-top:12px"><button class="btn sec" data-x="1">Cancelar</button><button class="btn" id="hok">Guardar</button></div>', function (m, cerrar) {
+        $(con ? '#ht' : '#hc', m).focus();
+        $('#hok', m).addEventListener('click', function () {
+          var pe = $('#hc', m).value.trim();
+          var ts = $('#ht', m).value.split(/\n|;/).map(function (t) { return t.trim(); }).filter(String);
+          if (!pe) { toast('Falta con quién'); return; }
+          if (!ts.length) { toast('Escribí al menos un tema'); return; }
+          ts.forEach(function (t) { encolar({ t: 'g_agregar', hoja: HABLAR, encabezado: ['Con', 'Tema', 'Hecho', 'Fecha'], valores: [pe, t, '', { d: hoyISO() }] }); });
+          cerrar(); render();
+        });
+      });
+    }
+    if ($('#hab')) $('#hab').addEventListener('click', function () { nuevoHablar(''); });
+    $$('.hablar [data-mas]', v).forEach(function (b) { b.addEventListener('click', function () { nuevoHablar(b.dataset.mas); }); });
+  }
+  function vFreat(v, f) {
+    titulo('Freatímetros');
+    if ((base().v || 1) < 3 || !f.freat) {
+      v.innerHTML = '<p class="vacio">Para cargar freatímetros falta pegar el script nuevo en la planilla.</p>';
+      return;
+    }
+    formAbierto = true;
+    var fr = f.freat, pend = f.freatPend || {};
+    v.innerHTML = '<div class="card"><label style="margin-top:0">Fecha de medición</label><input type="date" id="ff" value="' + hoyISO() + '">' +
+      '<div class="sub mini" style="margin-top:6px">Poné el número o la cuenta como en la planilla (ej. 200-50-38). Los vacíos no se cargan.</div></div>' +
+      '<div class="frt"><div class="frh"><span>Pozo</span><span>' + fr.fechas.map(function (x) { return esc(String(x).slice(0, 5)); }).join('</span><span>') + '</span><span>Hoy</span></div>' +
+      fr.pozos.map(function (p) {
+        var pe = pend[p.r];
+        return '<div class="frr"><span><b>' + esc(p.nombre) + '</b>' + (p.alt ? '<i class="sub mini"> caño ' + esc(p.alt) + '</i>' : '') + '</span>' +
+          p.ult.map(function (x) { return '<span class="sub">' + esc(x === '' ? '–' : x) + '</span>'; }).join('') +
+          '<span>' + (pe ? '<span class="sub">' + esc(pe.v) + ' ⏳</span>' : '<input inputmode="decimal" data-r="' + p.r + '">') + '</span></div>';
+      }).join('') + '</div>' +
+      '<button class="btn full" id="fg" style="margin-top:10px">Guardar mediciones</button>';
+    $('#fg').addEventListener('click', function () {
+      var vals = {}, n = 0;
+      $$('.frr input', v).forEach(function (i) { var x = i.value.trim(); if (x) { vals[i.dataset.r] = x; n++; } });
+      if (!n) { toast('No cargaste ningún pozo'); return; }
+      encolar({ t: 'freat', f: $('#ff').value || hoyISO(), valores: vals });
+      toast(n + ' pozos guardados'); render();
+    });
   }
   function vHojaNotas(v, f, nombre) {
     titulo(nombre);
