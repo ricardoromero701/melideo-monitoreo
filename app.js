@@ -1,7 +1,7 @@
 /* Melideo · Monitoreo — app offline que sincroniza con la planilla de Google. */
 (function () {
   'use strict';
-  var VERSION = '1.0';
+  var VERSION = '1.1';
   var $ = function (s, el) { return (el || document).querySelector(s); };
   var $$ = function (s, el) { return Array.prototype.slice.call((el || document).querySelectorAll(s)); };
 
@@ -17,14 +17,21 @@
   var matchers = [];
   var st = { tab: 'lotes', pila: [], filtroAplic: 'pend', buscar: '' };
 
-  // config por link: ...#u=<url>&k=<clave>
-  (function () {
-    var h = location.hash.slice(1);
-    if (!h) return;
+  // config por link: ...#u=<url>&k=<clave>  (o ?c=<base64>, que queda en la dirección para el ícono del celular)
+  function leerLink(txt) {
     var p = {};
+    var t = String(txt || '');
+    var h = t.indexOf('#') >= 0 ? t.slice(t.indexOf('#') + 1) : '';
     h.split('&').forEach(function (x) { var i = x.indexOf('='); if (i > 0) p[x.slice(0, i)] = decodeURIComponent(x.slice(i + 1)); });
-    if (p.u && p.k) { cfg = { u: p.u, k: p.k }; guardar('cfg', cfg); }
-    history.replaceState(null, '', location.pathname + location.search);
+    if (p.u && p.k) return { u: p.u, k: p.k };
+    var m = /[?&]c=([^&#]+)/.exec(t);
+    if (m) { try { var o = JSON.parse(atob(decodeURIComponent(m[1]))); if (o.u && o.k) return o; } catch (e) {} }
+    return null;
+  }
+  (function () {
+    var c = leerLink(location.href);
+    if (c) { cfg = c; guardar('cfg', cfg); }
+    if (cfg) history.replaceState(null, '', location.pathname + '?c=' + encodeURIComponent(btoa(JSON.stringify(cfg))));
   })();
 
   function hoyISO() { var d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); }
@@ -98,7 +105,9 @@
       method: 'POST', redirect: 'follow', signal: ctrl ? ctrl.signal : undefined,
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({ k: cfg.k, ops: enviar, foto: true, v: VERSION })
-    }).then(function (r) { return r.json(); }).then(function (res) {
+    }).then(function (r) { return r.text(); }).then(function (txt) {
+      var res;
+      try { res = JSON.parse(txt); } catch (e) { throw new Error(/accounts\.google|Iniciar sesi|Sign in/i.test(txt) ? 'La planilla pide iniciar sesión: en Implementar, el acceso tiene que ser "Cualquier usuario"' : 'Respuesta rara de la planilla'); }
       if (!res.ok) throw new Error(res.error || 'Error de la planilla');
       var hechos = {};
       (res.hechos || []).forEach(function (id) { hechos[id] = 1; });
@@ -112,7 +121,7 @@
       ultimaSync = new Date().toISOString(); guardar('ultimaSync', ultimaSync);
       if ((res.errores || []).length) toast('Hay ' + res.errores.length + ' carga(s) con problema: ver ⚙︎');
     }).catch(function (e) {
-      errorSync = navigator.onLine ? (e.name === 'AbortError' ? 'Tardó demasiado' : (e.message || 'Sin conexión')) : 'Sin señal';
+      errorSync = navigator.onLine ? (e.name === 'AbortError' ? 'Tardó demasiado' : (/Failed to fetch|Load failed|NetworkError/i.test(e.message) ? 'No pude conectar con la planilla (¿acceso \"Cualquier usuario\"?)' : (e.message || 'Sin conexión'))) : 'Sin señal';
     }).then(function () {
       clearTimeout(timer);
       sincronizando = false;
@@ -186,7 +195,7 @@
         return '<div class="card tap lote" data-h="' + esc(l.hoja) + '"><b>' + esc(l.hoja) + '</b>' + (urg[l.hoja] ? '<span class="badge">' + urg[l.hoja] + '</span>' : '') +
           '<div class="sub">' + esc([l.cultivo, l.has ? l.has + ' ha' : ''].filter(String).join(' · ')) + '</div>' +
           '<div class="sub mini">' + (n ? 'últ.: ' + esc(n.f || '') : '') + '</div></div>';
-      }).join('') + '</div>' + (f.lotes.length ? '' : '<p class="vacio">Todavía no bajaron los lotes. Revisá ⚙︎ y que haya señal.</p>');
+      }).join('') + '</div>' + (f.lotes.length ? '' : '<p class="vacio">Todavía no bajaron los lotes.' + (errorSync ? '<br><b style="color:#e02020">' + esc(errorSync) + '</b>' : '') + '<br>Revisá ⚙︎ y que haya señal.</p>');
     var qi = $('#q');
     qi.addEventListener('input', function () { st.buscar = qi.value; var p = qi.selectionStart; render(); var n = $('#q'); n.focus(); n.setSelectionRange(p, p); });
     $$('.lote', v).forEach(function (c) { c.addEventListener('click', function () { ir({ v: 'lote', hoja: c.dataset.h }); }); });
@@ -462,6 +471,7 @@
     titulo('Ajustes');
     formAbierto = true;
     v.innerHTML = (!cfg ? '<div class="card" style="background:#fffbd6;margin-bottom:10px">Para conectar la app con tu planilla abrí el <b>Link para el celular</b> que da la planilla (menú Monitoreo), o pegá acá la dirección y la clave.</div>' : '') +
+      '<div class="card"><label style="margin-top:0">Pegá acá el link que da la planilla (Monitoreo › Link para el celular)</label><input id="cl" placeholder="https://ricardoromero701.github.io/…#u=…&k=…"><button class="btn full" id="clg" style="margin-top:8px">Conectar con ese link</button></div><h3>O a mano</h3>' +
       '<div class="card"><label style="margin-top:0">Dirección del script de la planilla</label><input id="cu" value="' + esc(cfg ? cfg.u : '') + '" placeholder="https://script.google.com/macros/s/…/exec">' +
       '<label>Clave</label><input id="ck" value="' + esc(cfg ? cfg.k : '') + '">' +
       '<button class="btn full" id="cg" style="margin-top:10px">Guardar y probar</button></div>' +
@@ -480,6 +490,13 @@
       if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(u)) { toast('La dirección tiene que ser de script.google.com'); return; }
       cfg = { u: u, k: k }; guardar('cfg', cfg);
       sincronizar(true).then(function () { toast(errorSync ? 'No conectó: ' + errorSync : 'Conectado ✓'); });
+    });
+    $('#clg').addEventListener('click', function () {
+      var c = leerLink($('#cl').value.trim());
+      if (!c) { toast('Ese link no tiene la dirección y la clave'); return; }
+      cfg = c; guardar('cfg', cfg);
+      history.replaceState(null, '', location.pathname + '?c=' + encodeURIComponent(btoa(JSON.stringify(cfg))));
+      sincronizar(true).then(function () { toast(errorSync ? 'No conectó: ' + errorSync : 'Conectado ✓'); render(); });
     });
     $('#cs').addEventListener('click', function () { sincronizar(true); });
     $('#ce').addEventListener('click', function () {

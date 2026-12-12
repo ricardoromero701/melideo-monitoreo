@@ -1,7 +1,6 @@
 {
   "name": "Melideo · Monitoreo",
   "short_name": "Monitoreo",
-  "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "background_color": "#fafaf7",
