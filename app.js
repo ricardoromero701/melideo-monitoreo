@@ -1,7 +1,7 @@
 /* Melideo · Monitoreo — app offline que sincroniza con la planilla de Google. */
 (function () {
   'use strict';
-  var VERSION = '1.5';
+  var VERSION = '1.6';
   var PREF = 'Nota - ';
   var $ = function (s, el) { return (el || document).querySelector(s); };
   var $$ = function (s, el) { return Array.prototype.slice.call((el || document).querySelectorAll(s)); };
@@ -369,14 +369,23 @@
     var q = st.buscar.toLowerCase();
     var lista = f.aplic.filter(function (a) { return !a.sep; });
     if (q) lista = lista.filter(function (a) { return (a.lote + ' ' + a.obs + ' ' + a.ord + ' ' + a.receta).toLowerCase().indexOf(q) >= 0; });
-    var html = '<div class="seg">' + [['pend', 'Pendientes'], ['todas', 'Todas'], ['recetas', 'Recetas']].map(function (s) {
-      return '<button data-s="' + s[0] + '" class="' + (seg === s[0] ? 'on' : '') + '">' + s[1] + '</button>';
+    var html = '<div class="seg seg2">' + [['pend', 'Pendientes'], ['urg', 'Urgentes'], ['env', 'Enviadas'], ['apl', 'Aplicadas'], ['todas', 'Todas'], ['recetas', 'Recetas']].map(function (s) {
+      return '<button data-s="' + s[0] + '" class="f-' + s[0] + (seg === s[0] ? ' on' : '') + '">' + s[1] + '</button>';
     }).join('') + '</div><div class="fila"><input id="q" placeholder="Buscar lote, producto, OT…" value="' + esc(st.buscar) + '">' +
       (seg !== 'recetas' ? '<button class="btn" id="nueva" style="flex:0 0 auto">+ Nueva</button>' : '') + '</div><div style="height:10px"></div>';
     if (seg === 'pend') {
       var p = lista.filter(function (a) { return a.estado !== 'Aplicada' && (a.estado || a.prior || a.lote); }).sort(ordenPend);
       st.ordenAplic = p.map(function (a) { return a.id; });
       html += p.length ? p.map(cardAplic).join('') : '<p class="vacio">No hay pendientes.</p>';
+    } else if (seg === 'urg' || seg === 'env') {
+      var est = seg === 'urg' ? 'Urgente' : 'Enviada';
+      var u = lista.filter(function (a) { return a.estado === est; });
+      st.ordenAplic = u.map(function (a) { return a.id; });
+      html += u.length ? u.map(cardAplic).join('') : '<p class="vacio">No hay ' + (seg === 'urg' ? 'urgentes' : 'enviadas') + '.</p>';
+    } else if (seg === 'apl') {
+      var ap = lista.filter(function (a) { return a.estado === 'Aplicada'; }).slice(-150).reverse();
+      st.ordenAplic = ap.map(function (a) { return a.id; });
+      html += ap.length ? ap.map(cardAplic).join('') : '<p class="vacio">No hay aplicadas.</p>';
     } else if (seg === 'todas') {
       var t = lista.slice(-120).reverse();
       st.ordenAplic = t.map(function (a) { return a.id; });
@@ -416,7 +425,8 @@
     var ref = vista().aplic.filter(function (x) { return x.id === ids[j]; })[0];
     if (!ref) return false;
     var op = { t: 'aplic_mover', rid: a.id, ref: ref.id };
-    if (seg === 'todas') op.pos = dir < 0 ? 'despues' : 'antes';
+    if (seg === 'todas' || seg === 'apl') op.pos = dir < 0 ? 'despues' : 'antes';
+    else if (seg === 'urg' || seg === 'env') op.pos = dir < 0 ? 'antes' : 'despues';
     else {
       op.pos = dir < 0 ? 'antes' : 'despues';
       if ((ref.estado === 'Urgente') !== (a.estado === 'Urgente')) { toast('Las urgentes van siempre arriba: cambiale el estado'); return false; }
@@ -427,7 +437,7 @@
   }
   function editarAplic(a, seg) {
     var nueva = !a;
-    var puedeMover = !nueva && (seg === 'pend' || seg === 'todas') && (st.ordenAplic || []).indexOf(a.id) >= 0;
+    var puedeMover = !nueva && ['pend', 'urg', 'env', 'apl', 'todas'].indexOf(seg) >= 0 && (st.ordenAplic || []).indexOf(a.id) >= 0;
     a = a || { estado: '', prior: '' };
     var campos = { estado: a.estado || '', prior: a.prior || '' };
     var lotesV = vista().lotes, lotesOpts = lotesV.map(function (l) { return l.hoja; });
