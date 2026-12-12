@@ -1,7 +1,7 @@
 /* Melideo · Monitoreo — app offline que sincroniza con la planilla de Google. */
 (function () {
   'use strict';
-  var VERSION = '1.3';
+  var VERSION = '1.4';
   var PREF = 'Nota - ';
   var $ = function (s, el) { return (el || document).querySelector(s); };
   var $$ = function (s, el) { return Array.prototype.slice.call((el || document).querySelectorAll(s)); };
@@ -208,7 +208,8 @@
     });
     var q = st.buscar.toLowerCase();
     var ls = f.lotes.filter(function (l) { return !q || (l.hoja + ' ' + l.alias + ' ' + l.cultivo).toLowerCase().indexOf(q) >= 0; });
-    v.innerHTML = '<input id="q" placeholder="Buscar lote…" value="' + esc(st.buscar) + '">' +
+    v.innerHTML = '<div class="fila"><input id="q" placeholder="Buscar lote…" value="' + esc(st.buscar) + '">' +
+      '<button class="btn" id="varios" style="flex:0 0 auto">+ Nota a varios</button></div>' +
       '<div class="grid" style="margin-top:10px">' + ls.map(function (l) {
         var n = (f.notas[l.hoja] || [])[0];
         return '<div class="card tap lote" data-h="' + esc(l.hoja) + '"><b>' + esc(l.hoja) + '</b>' + (urg[l.hoja] ? '<span class="badge">' + urg[l.hoja] + '</span>' : '') +
@@ -218,6 +219,64 @@
     var qi = $('#q');
     qi.addEventListener('input', function () { st.buscar = qi.value; var p = qi.selectionStart; render(); var n = $('#q'); n.focus(); n.setSelectionRange(p, p); });
     $$('.lote', v).forEach(function (c) { c.addEventListener('click', function () { ir({ v: 'lote', hoja: c.dataset.h }); }); });
+    $('#varios').addEventListener('click', function () { notaVarios(f); });
+  }
+
+  // misma nota en varios lotes: grupos por cultivo + elección a mano
+  function gruposCultivo(lotes) {
+    var grupos = [];
+    function grupo(nombre, prueba) {
+      var hs = lotes.filter(prueba).map(function (l) { return l.hoja; });
+      if (hs.length && !grupos.some(function (g) { return g.hs.join() === hs.join(); })) grupos.push({ n: nombre, hs: hs });
+    }
+    grupo('Todo maíz', function (l) { return /MA[IÍ]Z/i.test(l.cultivo || ''); });
+    grupo('Toda soja', function (l) { return /SOJA/i.test(l.cultivo || ''); });
+    lotes.map(function (l) { return (l.cultivo || '').trim(); }).filter(function (c, i, a) { return c && a.indexOf(c) === i; }).sort()
+      .forEach(function (c) { grupo(c.charAt(0) + c.slice(1).toLowerCase(), function (l) { return (l.cultivo || '').trim() === c; }); });
+    return grupos;
+  }
+  function htmlElegirLotes(lotes, grupos) {
+    return '<div class="chips" id="gr">' + grupos.map(function (g, i) { return '<button class="chip" data-g="' + i + '">' + esc(g.n) + ' (' + g.hs.length + ')</button>'; }).join('') +
+      '<button class="chip" data-g="-1">Ninguno</button></div>' +
+      '<div class="chips" id="ls">' + lotes.map(function (l) { return '<button class="chip" data-h="' + esc(l.hoja) + '">' + esc(l.hoja) + '</button>'; }).join('') + '</div>';
+  }
+  function enlazarElegirLotes(m, grupos, sel, alCambiar) {
+    function pintar() {
+      $$('#ls .chip', m).forEach(function (c) { c.classList.toggle('on', !!sel[c.dataset.h]); });
+      alCambiar(Object.keys(sel).length);
+    }
+    $$('#ls .chip', m).forEach(function (c) {
+      c.addEventListener('click', function () { if (sel[c.dataset.h]) delete sel[c.dataset.h]; else sel[c.dataset.h] = 1; pintar(); });
+    });
+    $$('#gr .chip', m).forEach(function (c) {
+      c.addEventListener('click', function () {
+        var i = +c.dataset.g;
+        if (i < 0) Object.keys(sel).forEach(function (k) { delete sel[k]; }); else grupos[i].hs.forEach(function (h) { sel[h] = 1; });
+        pintar();
+      });
+    });
+  }
+  function notaVarios(f) {
+    var lotes = f.lotes;
+    var grupos = gruposCultivo(lotes);
+    var sel = {};
+    modal('<h2>Nota a varios lotes</h2>' +
+      '<label>Lotes <span class="sub" id="cuenta"></span></label>' + htmlElegirLotes(lotes, grupos) +
+      '<div class="fila"><div><label>Fecha</label><input type="date" id="vf" value="' + hoyISO() + '"></div>' +
+      '<div><label>AC (estado)</label><input id="vac" placeholder="V4, R2…" autocomplete="off"></div></div>' +
+      '<label>Obs</label><textarea id="vobs" placeholder="La misma nota para todos los lotes elegidos"></textarea>' +
+      '<div class="fila" style="margin-top:12px"><button class="btn sec" data-x="1">Cancelar</button><button class="btn" id="vok">Guardar</button></div>',
+      function (m, cerrar) {
+        enlazarElegirLotes(m, grupos, sel, function (n) { $('#cuenta', m).textContent = n ? '· ' + n + ' elegidos' : ''; });
+        $('#vok', m).addEventListener('click', function () {
+          var hs = lotes.map(function (l) { return l.hoja; }).filter(function (h) { return sel[h]; });
+          var obs = $('#vobs', m).value.trim(), ac = $('#vac', m).value.trim(), fe = $('#vf', m).value || hoyISO();
+          if (!hs.length) { toast('Elegí al menos un lote'); return; }
+          if (!obs && !ac) { toast('Escribí algo'); return; }
+          hs.forEach(function (h) { encolar({ t: 'nota', hoja: h, f: fe, ac: ac, obs: obs }); });
+          cerrar(); toast('Nota cargada en ' + hs.length + ' lotes'); render();
+        });
+      });
   }
 
   var ETAPAS_MZ = ['VE', 'V2', 'V4', 'V6', 'V8', 'V10', 'VT', 'R1', 'R2', 'R3', 'R5'];
@@ -368,7 +427,8 @@
     var puedeMover = !nueva && (seg === 'pend' || seg === 'todas') && (st.ordenAplic || []).indexOf(a.id) >= 0;
     a = a || { estado: '', prior: '' };
     var campos = { estado: a.estado || '', prior: a.prior || '' };
-    var lotesOpts = vista().lotes.map(function (l) { return l.hoja; });
+    var lotesV = vista().lotes, lotesOpts = lotesV.map(function (l) { return l.hoja; });
+    var gruposV = nueva ? gruposCultivo(lotesV) : [], selV = {};
     modal('<h2>' + (nueva ? 'Nueva aplicación' : esc(a.lote) + (a.ord ? ' · OT ' + esc(a.ord) : '')) + '</h2>' +
       (nueva ? '' : '<div class="fila" style="margin:-4px 0 6px">' +
         (puedeMover ? '<button class="btn sec" id="a_up">↑ Subir</button><button class="btn sec" id="a_dn">↓ Bajar</button>' : '') +
@@ -381,6 +441,7 @@
       }).join('') + '</div>' +
       '<div class="fila"><div><label>Lote</label><input id="a_lote" list="dl_lotes" value="' + esc(a.lote || '') + '"><datalist id="dl_lotes">' + lotesOpts.map(function (x) { return '<option value="' + esc(x) + '">'; }).join('') + '</datalist></div>' +
       '<div style="flex:0 0 90px"><label>Has</label><input id="a_has" inputmode="decimal" value="' + esc(a.has || '') + '"></div></div>' +
+      (nueva ? '<label>O varios lotes a la vez <span class="sub" id="a_cuenta"></span></label>' + htmlElegirLotes(lotesV, gruposV) : '') +
       '<div class="fila"><div><label>OT (Ord)</label><input id="a_ord" inputmode="numeric" value="' + esc(a.ord || '') + '"></div>' +
       '<div><label>Aplicar</label><input id="a_aplicar" placeholder="0d, 15/12…" value="' + esc(a.aplicar || '') + '"></div></div>' +
       '<div class="fila"><div><label>Fecha de aplicación</label><input type="date" id="a_fecha" value="' + esc(cortaAISO(a.fecha) || '') + '"></div>' +
@@ -412,12 +473,26 @@
           var l = vista().lotes.filter(function (x) { return x.hoja === $('#a_lote', m).value; })[0];
           if (l && !$('#a_has', m).value) $('#a_has', m).value = l.has || '';
         });
+        if (nueva) enlazarElegirLotes(m, gruposV, selV, function (n) {
+          $('#a_cuenta', m).textContent = n ? '· ' + n + ' elegidos (una fila por lote)' : '';
+          $('#a_lote', m).disabled = $('#a_has', m).disabled = n > 0;
+        });
         $('#a_ok', m).addEventListener('click', function () {
           var nuevo = {
             estado: campos.estado, prior: String(campos.prior || ''), lote: $('#a_lote', m).value.trim(), has: $('#a_has', m).value.trim(),
             ord: $('#a_ord', m).value.trim(), aplicar: $('#a_aplicar', m).value.trim(), fecha: $('#a_fecha', m).value,
             contrat: $('#a_contrat', m).value.trim(), obs: $('#a_obs', m).value.trim(), receta: $('#a_receta', m).value.trim()
           };
+          var varios = lotesOpts.filter(function (h) { return selV[h]; });
+          if (nueva && varios.length) {
+            varios.forEach(function (h) {
+              var l = lotesV.filter(function (x) { return x.hoja === h; })[0] || {};
+              var c1 = {}; Object.keys(nuevo).forEach(function (k) { if (nuevo[k] !== '') c1[k] = nuevo[k]; });
+              c1.lote = h; if (l.has) c1.has = l.has; else delete c1.has;
+              encolar({ t: 'aplic_nueva', rid: 'a' + uid().slice(-7), campos: c1 });
+            });
+            cerrar(); toast(varios.length + ' filas agregadas'); render(); return;
+          }
           if (nueva) {
             if (!nuevo.lote) { toast('Falta el lote'); return; }
             var c = {}; Object.keys(nuevo).forEach(function (k) { if (nuevo[k] !== '') c[k] = nuevo[k]; });
