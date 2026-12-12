@@ -146,11 +146,11 @@ function foto_() {
     .map(function (sh) {
       var nom = sh.getName().slice(CFG.PREFIJO_NOTAS.length);
       var lr = sh.getLastRow(), k = Math.min(Math.max(lr - 1, 0), 30);
-      var ult = k ? sh.getRange(lr - k + 1, 1, k, 2).getValues().reverse().map(function (r) { return { f: s_(r[0]), texto: s_(r[1]) }; }) : [];
+      var ult = k ? sh.getRange(lr - k + 1, 1, k, 2).getValues().map(function (r, i) { return { r: lr - k + 1 + i, f: s_(r[0]), texto: s_(r[1]) }; }).reverse() : [];
       return { nombre: nom, notas: ult };
     });
 
-  return { ok: true, ts: new Date().toISOString(), lotes: lot.lotes, grupos: lot.grupos, notas: notas, aplic: aplic,
+  return { ok: true, v: 2, ts: new Date().toISOString(), lotes: lot.lotes, grupos: lot.grupos, notas: notas, aplic: aplic,
     recetas: rec, ordenes: ord, moto: moto, hojasNotas: hojasNotas };
 }
 
@@ -178,7 +178,7 @@ function ultimasNotas_(nombre, n) {
   var out = [];
   for (var i = v.length - 1; i >= 0 && out.length < n; i--) {
     if (v[i][0] === '' && v[i][1] === '' && v[i][2] === '') continue;
-    out.push({ f: s_(v[i][0]), ac: s_(v[i][1]), obs: s_(v[i][2]) });
+    out.push({ r: lr - k + 1 + i, f: s_(v[i][0]), ac: s_(v[i][1]), obs: s_(v[i][2]) });
   }
   return out;
 }
@@ -258,6 +258,30 @@ function aplicarOp_(op) {
       var nom = CFG.PREFIJO_NOTAS + String(op.nombre).replace(/[\[\]\*\?\/\\:]/g, ' ').trim().slice(0, 80);
       hoja_(nom, ['Fecha', 'Nota', 'Cargado']);
       return nom;
+    }
+    case 'nota_borrar': {
+      // op: {hoja, r, celdas:[f, ac, obs]} (o [f, texto] en hojas de notas)
+      var shb = ss.getSheetByName(op.hoja);
+      if (!shb) throw new Error('No existe la hoja "' + op.hoja + '"');
+      var fb = buscarNota_(shb, op.r, op.celdas);
+      if (!fb) return 'ya no estaba';
+      shb.deleteRow(fb);
+      return op.hoja + ' fila ' + fb + ' borrada';
+    }
+    case 'nota_mover': {
+      // op: {hoja, r, celdas:[f, ac, obs], destino}
+      var sho = ss.getSheetByName(op.hoja), shd = ss.getSheetByName(op.destino);
+      if (!sho) throw new Error('No existe la hoja "' + op.hoja + '"');
+      if (!shd) throw new Error('No existe la hoja "' + op.destino + '"');
+      var fm = buscarNota_(sho, op.r, op.celdas);
+      if (!fm) return 'ya no estaba';
+      var vals = sho.getRange(fm, 1, 1, 3).getValues()[0];
+      var fd = ultimaFilaConDatos_(shd, 3) + 1;
+      if (fd > shd.getMaxRows()) shd.insertRowsAfter(shd.getMaxRows(), 20);
+      shd.getRange(fd, 1, 1, 3).setValues([vals]);
+      if (vals[0] instanceof Date) shd.getRange(fd, 1).setNumberFormat('dd/mm/yy');
+      sho.deleteRow(fm);
+      return op.hoja + ' fila ' + fm + ' → ' + op.destino;
     }
     case 'nota_libre': {
       var nom2 = CFG.PREFIJO_NOTAS + op.hoja;
@@ -360,6 +384,16 @@ function yaHechos_() {
 }
 function registrar_(op, det) {
   SpreadsheetApp.getActive().getSheetByName(H.SYNC).appendRow([op.id, new Date(), op.t, String(det || '').slice(0, 200)]);
+}
+function buscarNota_(sh, r, celdas) {
+  var n = celdas.length;
+  function igual(fila) { return fila.every(function (x, j) { return s_(x) === String(celdas[j]); }); }
+  var lr = sh.getLastRow();
+  if (r && r <= lr && igual(sh.getRange(r, 1, 1, n).getValues()[0])) return r;
+  if (lr < 2) return 0;
+  var v = sh.getRange(1, 1, lr, n).getValues();
+  for (var i = v.length - 1; i >= 1; i--) if (igual(v[i])) return i + 1;
+  return 0;
 }
 function filaPorId_(sh, id) {
   var v = sh.getRange(1, AC.id, sh.getLastRow(), 1).getValues();

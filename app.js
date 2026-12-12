@@ -1,7 +1,8 @@
 /* Melideo · Monitoreo — app offline que sincroniza con la planilla de Google. */
 (function () {
   'use strict';
-  var VERSION = '1.1';
+  var VERSION = '1.2';
+  var PREF = 'Nota - ';
   var $ = function (s, el) { return (el || document).querySelector(s); };
   var $$ = function (s, el) { return Array.prototype.slice.call((el || document).querySelectorAll(s)); };
 
@@ -68,6 +69,11 @@
       f.recetas.forEach(function (r) { if (r.id === op.rid) { r.estado = op.estado; r.pend = true; } });
     } else if (op.t === 'hoja_nueva') {
       if (!f.hojasNotas.some(function (h) { return h.nombre === op.nombre; })) f.hojasNotas.push({ nombre: op.nombre, notas: [], pend: true });
+    } else if (op.t === 'nota_borrar' || op.t === 'nota_mover') {
+      var esLibre = op.hoja.indexOf(PREF) === 0;
+      var lista = esLibre ? ((f.hojasNotas.filter(function (x) { return x.nombre === op.hoja.slice(PREF.length); })[0] || {}).notas || []) : (f.notas[op.hoja] || []);
+      for (var i = 0; i < lista.length; i++) if (!lista[i].pend && lista[i].r === op.r) { var quitada = lista.splice(i, 1)[0]; break; }
+      if (op.t === 'nota_mover' && quitada) nota(op.destino, { f: quitada.f, ac: quitada.ac, obs: quitada.obs, pend: true });
     } else if (op.t === 'nota_libre') {
       var h = f.hojasNotas.filter(function (x) { return x.nombre === op.hoja; })[0];
       if (!h) { h = { nombre: op.hoja, notas: [] }; f.hojasNotas.push(h); }
@@ -218,8 +224,9 @@
       '<label>Obs</label><textarea id="nobs" placeholder="Qué viste, qué hay que hacer…"></textarea>' +
       '<button class="btn full" id="ng" style="margin-top:10px">Guardar nota</button></div>' +
       (aps.length ? '<h3>Aplicaciones pendientes</h3>' + aps.map(cardAplic).join('') : '') +
-      '<h3>Últimas notas</h3>' + (notas.length ? notas.map(function (n) {
-        return '<div class="nota' + (n.pend ? ' pend' : '') + '"><div class="f">' + esc(n.f) + (n.ac ? ' · <b>' + esc(n.ac) + '</b>' : '') + '</div><div class="pre">' + esc(n.obs) + '</div></div>';
+      '<h3>Últimas notas</h3>' + (notas.length ? notas.map(function (n, i) {
+        return '<div class="nota' + (n.pend ? ' pend' : '') + '">' + (n.pend ? '' : '<button class="mas" data-n="' + i + '" aria-label="Opciones">⋯</button>') +
+          '<div class="f">' + esc(n.f) + (n.ac ? ' · <b>' + esc(n.ac) + '</b>' : '') + '</div><div class="pre">' + esc(n.obs) + '</div></div>';
       }).join('') : '<p class="vacio">Sin notas.</p>') +
       (apsHechas.length ? '<h3>Últimas aplicadas</h3>' + apsHechas.map(cardAplic).join('') : '');
     formAbierto = true;
@@ -231,16 +238,44 @@
       toast('Guardada en ' + hoja);
       render();
     });
+    $$('.mas', v).forEach(function (b) { b.addEventListener('click', function () { opcionesNota(f, hoja, notas[+b.dataset.n], false); }); });
     enlazarAplic(v, f);
+  }
+
+  // borrar / mover una nota ya subida a la planilla
+  function opcionesNota(f, hoja, n, libre) {
+    if ((base().v || 1) < 2) { toast('Para borrar o mover hay que actualizar el script de la planilla'); return; }
+    var celdas = libre ? [n.f, n.texto] : [n.f, n.ac, n.obs];
+    var nombreHoja = libre ? PREF + hoja : hoja;
+    modal('<h2>Nota del ' + esc(n.f || 's/f') + '</h2><div class="pre card" style="margin-bottom:12px">' + esc(libre ? n.texto : (n.ac ? n.ac + ' · ' : '') + n.obs) + '</div>' +
+      (libre ? '' : '<label>Mover a otro lote</label><div class="fila"><select id="dst"><option value="">Elegí el lote…</option>' +
+        f.lotes.filter(function (l) { return l.hoja !== hoja; }).map(function (l) { return '<option>' + esc(l.hoja) + '</option>'; }).join('') +
+        '</select><button class="btn" id="mov" style="flex:0 0 auto">Mover</button></div>') +
+      '<button class="btn full" id="del" style="margin-top:14px;background:#e02020">Eliminar nota</button>' +
+      '<button class="btn sec full" data-x="1" style="margin-top:8px">Cancelar</button>', function (m, cerrar) {
+      var conf = false;
+      $('#del', m).addEventListener('click', function () {
+        if (!conf) { conf = true; $('#del', m).textContent = 'Tocá de nuevo para confirmar'; return; }
+        encolar({ t: 'nota_borrar', hoja: nombreHoja, r: n.r, celdas: celdas });
+        cerrar(); toast('Nota eliminada'); render();
+      });
+      if (!libre) $('#mov', m).addEventListener('click', function () {
+        var d = $('#dst', m).value;
+        if (!d) { toast('Elegí el lote'); return; }
+        encolar({ t: 'nota_mover', hoja: hoja, r: n.r, celdas: celdas, destino: d });
+        cerrar(); toast('Movida a ' + d); render();
+      });
+    });
   }
 
   // ---------- Aplicaciones ----------
   function cardAplic(a) {
-    return '<div class="card tap ap e-' + esc(a.estado || 'nada') + '" data-id="' + esc(a.id) + '" style="margin-bottom:8px">' +
-      '<div class="l1">' + (a.prior ? '<span class="pri">' + esc(a.prior) + '</span>' : '') + '<span>' + esc(a.lote) + '</span>' +
-      (a.has ? '<span class="sub">' + esc(a.has) + ' ha</span>' : '') + '<span class="ord">' + (a.ord ? 'OT ' + esc(a.ord) : '') + (a.pend ? ' · sin subir' : '') + '</span></div>' +
-      '<div class="sub">' + esc([a.estado, a.aplicar ? 'aplicar ' + a.aplicar : '', a.fecha ? 'aplicada ' + a.fecha : '', a.contrat].filter(String).join(' · ')) + '</div>' +
-      (a.obs ? '<div>' + esc(a.obs) + '</div>' : '') + (a.receta ? '<div class="sub pre">' + esc(a.receta) + '</div>' : '') + '</div>';
+    var det = [a.aplicar ? 'apl. ' + a.aplicar : '', a.fecha ? '✓ ' + a.fecha : '', a.obs].filter(String).join(' · ');
+    return '<div class="tap ap e-' + esc(a.estado || 'nada') + '" data-id="' + esc(a.id) + '">' +
+      '<div class="l1">' + (a.prior ? '<span class="pri">' + esc(a.prior) + '</span>' : '') + '<span class="lt">' + esc(a.lote) + '</span>' +
+      (a.has ? '<span class="sub">' + esc(a.has) + ' ha</span>' : '') + (a.receta ? '<span class="sub">📋</span>' : '') +
+      '<span class="ord">' + (a.ord ? esc(a.ord) : '') + (a.pend ? ' ⏳' : '') + '</span></div>' +
+      (det ? '<div class="l2">' + esc(det) + '</div>' : '') + '</div>';
   }
   function enlazarAplic(v, f) {
     $$('.ap', v).forEach(function (c) {
@@ -438,9 +473,11 @@
     var h = f.hojasNotas.filter(function (x) { return x.nombre === nombre; })[0] || { notas: [] };
     v.innerHTML = '<div class="card"><label style="margin-top:0">Fecha</label><input type="date" id="lf" value="' + hoyISO() + '">' +
       '<label>Nota</label><textarea id="lt"></textarea><button class="btn full" id="lg" style="margin-top:10px">Guardar</button></div>' +
-      '<h3>Notas</h3>' + (h.notas.length ? h.notas.map(function (n) {
-        return '<div class="nota' + (n.pend ? ' pend' : '') + '"><div class="f">' + esc(n.f) + '</div><div class="pre">' + esc(n.texto) + '</div></div>';
+      '<h3>Notas</h3>' + (h.notas.length ? h.notas.map(function (n, i) {
+        return '<div class="nota' + (n.pend ? ' pend' : '') + '">' + (n.pend ? '' : '<button class="mas" data-n="' + i + '" aria-label="Opciones">⋯</button>') +
+          '<div class="f">' + esc(n.f) + '</div><div class="pre">' + esc(n.texto) + '</div></div>';
       }).join('') : '<p class="vacio">Vacía.</p>');
+    $$('.mas', v).forEach(function (b) { b.addEventListener('click', function () { opcionesNota(f, nombre, h.notas[+b.dataset.n], true); }); });
     $('#lg').addEventListener('click', function () {
       var t = $('#lt').value.trim();
       if (!t) return;

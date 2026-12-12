@@ -1,5 +1,5 @@
 /* Guarda la app en el celular para que abra sin señal. Los datos van por localStorage. */
-var CACHE = 'mm-v1.1';
+var CACHE = 'mm-v1.2';
 var ARCHIVOS = ['./', 'index.html', 'app.js', 'parser.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(ARCHIVOS); }).then(function () { return self.skipWaiting(); }));
