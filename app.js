@@ -1,7 +1,7 @@
 /* Melideo · Monitoreo — app offline que sincroniza con la planilla de Google. */
 (function () {
   'use strict';
-  var VERSION = '1.4';
+  var VERSION = '1.5';
   var PREF = 'Nota - ';
   var $ = function (s, el) { return (el || document).querySelector(s); };
   var $$ = function (s, el) { return Array.prototype.slice.call((el || document).querySelectorAll(s)); };
@@ -60,10 +60,10 @@
       op.partes.forEach(function (p) { p.hojas.forEach(function (h) { nota(h, { f: isoACorta(op.f), ac: p.ac, obs: p.obs + ' (moto)', pend: true }); }); });
       (f.moto = f.moto || []).unshift({ f: isoACorta(op.f), texto: op.texto, repartido: '', pend: true });
     } else if (op.t === 'aplic_set') {
-      f.aplic.forEach(function (a) { if (a.id === op.rid) { Object.keys(op.campos).forEach(function (k) { a[k] = k === 'fecha' ? isoACorta(op.campos[k]) : op.campos[k]; }); a.pend = true; } });
+      f.aplic.forEach(function (a) { if (a.id === op.rid) { Object.keys(op.campos).forEach(function (k) { a[k] = (k === 'fecha' || k === 'aplicar') ? isoACorta(op.campos[k]) : op.campos[k]; }); a.pend = true; } });
     } else if (op.t === 'aplic_nueva') {
       var a = { id: op.rid, pend: true };
-      Object.keys(op.campos).forEach(function (k) { a[k] = k === 'fecha' ? isoACorta(op.campos[k]) : op.campos[k]; });
+      Object.keys(op.campos).forEach(function (k) { a[k] = (k === 'fecha' || k === 'aplicar') ? isoACorta(op.campos[k]) : op.campos[k]; });
       f.aplic.push(a);
     } else if (op.t === 'aplic_borrar') {
       f.aplic = f.aplic.filter(function (x) { return x.id !== op.rid; });
@@ -342,12 +342,15 @@
 
   // ---------- Aplicaciones ----------
   function cardAplic(a) {
-    var det = [a.aplicar ? 'apl. ' + a.aplicar : '', a.fecha ? '✓ ' + a.fecha : '', a.obs].filter(String).join(' · ');
-    return '<div class="tap ap e-' + esc(a.estado || 'nada') + '" data-id="' + esc(a.id) + '">' +
+    var det = [a.ord ? 'OT ' + a.ord : '', a.obs].filter(String).join(' · ');
+    var corta = function (x) { return String(x || '').replace(/^(\d{1,2}\/\d{1,2})\/\d{2,4}$/, '$1'); };
+    return '<div class="tap ap e-' + esc(a.estado || 'nada') + '" data-id="' + esc(a.id) + '"><div class="izq">' +
       '<div class="l1">' + (a.prior ? '<span class="pri">' + esc(a.prior) + '</span>' : '') + '<span class="lt">' + esc(a.lote) + '</span>' +
       (a.has ? '<span class="sub">' + esc(a.has) + ' ha</span>' : '') + (a.receta ? '<span class="sub">📋</span>' : '') +
-      '<span class="ord">' + (a.ord ? esc(a.ord) : '') + (a.pend ? ' ⏳' : '') + '</span></div>' +
-      (det ? '<div class="l2">' + esc(det) + '</div>' : '') + '</div>';
+      (a.pend ? '<span class="sub">⏳</span>' : '') + '</div>' +
+      (det ? '<div class="l2">' + esc(det) + '</div>' : '') + '</div>' +
+      '<div class="fechas"><div title="Fecha a aplicar">📅 ' + (a.aplicar ? esc(corta(a.aplicar)) : '–') + '</div>' +
+      '<div title="Fecha de aplicación">✓ ' + (a.fecha ? esc(corta(a.fecha)) : '–') + '</div></div></div>';
   }
   function enlazarAplic(v, f) {
     $$('.ap', v).forEach(function (c) {
@@ -443,7 +446,8 @@
       '<div style="flex:0 0 90px"><label>Has</label><input id="a_has" inputmode="decimal" value="' + esc(a.has || '') + '"></div></div>' +
       (nueva ? '<label>O varios lotes a la vez <span class="sub" id="a_cuenta"></span></label>' + htmlElegirLotes(lotesV, gruposV) : '') +
       '<div class="fila"><div><label>OT (Ord)</label><input id="a_ord" inputmode="numeric" value="' + esc(a.ord || '') + '"></div>' +
-      '<div><label>Aplicar</label><input id="a_aplicar" placeholder="0d, 15/12…" value="' + esc(a.aplicar || '') + '"></div></div>' +
+      '<div><label>Fecha a aplicar</label><input type="date" id="a_aplicar" value="' + esc(cortaAISO(a.aplicar) || '') + '">' +
+        (a.aplicar && !cortaAISO(a.aplicar) ? '<div class="sub mini">antes: ' + esc(a.aplicar) + '</div>' : '') + '</div></div>' +
       '<div class="fila"><div><label>Fecha de aplicación</label><input type="date" id="a_fecha" value="' + esc(cortaAISO(a.fecha) || '') + '"></div>' +
       '<div><label>Contrat.</label><input id="a_contrat" value="' + esc(a.contrat || '') + '"></div></div>' +
       '<label>Obs</label><textarea id="a_obs" style="min-height:70px">' + esc(a.obs || '') + '</textarea>' +
@@ -480,7 +484,7 @@
         $('#a_ok', m).addEventListener('click', function () {
           var nuevo = {
             estado: campos.estado, prior: String(campos.prior || ''), lote: $('#a_lote', m).value.trim(), has: $('#a_has', m).value.trim(),
-            ord: $('#a_ord', m).value.trim(), aplicar: $('#a_aplicar', m).value.trim(), fecha: $('#a_fecha', m).value,
+            ord: $('#a_ord', m).value.trim(), aplicar: $('#a_aplicar', m).value, fecha: $('#a_fecha', m).value,
             contrat: $('#a_contrat', m).value.trim(), obs: $('#a_obs', m).value.trim(), receta: $('#a_receta', m).value.trim()
           };
           var varios = lotesOpts.filter(function (h) { return selV[h]; });
@@ -500,8 +504,9 @@
           } else {
             var dif = {};
             Object.keys(nuevo).forEach(function (k) {
-              var antes = k === 'fecha' ? cortaAISO(a.fecha) : String(a[k] || '');
-              if (k === 'fecha' && !antes && a.fecha) return; // fecha escrita a mano tipo "7-15/8": no tocar si no cambió
+              var esF = k === 'fecha' || k === 'aplicar';
+              var antes = esF ? cortaAISO(a[k]) : String(a[k] || '');
+              if (esF && !antes && a[k] && !nuevo[k]) return; // fecha escrita a mano tipo "0d" o "7-15/8": no tocar si no eligió otra
               if (nuevo[k] !== antes) dif[k] = nuevo[k];
             });
             if (!Object.keys(dif).length) { cerrar(); return; }

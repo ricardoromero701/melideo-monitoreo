@@ -359,7 +359,7 @@ function ponerCampos_(sh, fila, c) {
   Object.keys(c || {}).forEach(function (k) {
     if (!AC[k] || k === 'id' || k === 'mod') return;
     var val = c[k];
-    if (k === 'fecha' && /^\d{4}-\d{2}-\d{2}$/.test(val)) { sh.getRange(fila, AC[k]).setValue(fecha_(val)).setNumberFormat('dd/mm/yy'); return; }
+    if ((k === 'fecha' || k === 'aplicar' || k === 'incorp') && /^\d{4}-\d{2}-\d{2}$/.test(val)) { sh.getRange(fila, AC[k]).setValue(fecha_(val)).setNumberFormat('dd/mm/yy'); return; }
     if (k === 'prior' && /^[123]$/.test(String(val))) val = Number(val);
     if ((k === 'has' || k === 'ord') && /^\d+([.,]\d+)?$/.test(String(val))) val = Number(String(val).replace(',', '.'));
     sh.getRange(fila, AC[k]).setValue(val === undefined ? '' : val);
