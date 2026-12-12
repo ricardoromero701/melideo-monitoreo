@@ -12,6 +12,8 @@
 // ---------- Configuración -------------------------------------------------------
 var CFG = {
   APP_URL: 'https://ricardoromero701.github.io/melideo-monitoreo/', // dirección de la app
+  // dirección de la aplicación web (Implementar › Administrar implementaciones › URL). Google a veces da otra que no sirve.
+  WEBAPP_URL: 'https://script.google.com/macros/s/AKfycby7YKky3Mxq6VkPkQkbaDMoki4FuUdSopPFCJm5t59-f0UHH7utVDAwj_wJqcteTfpw/exec',
   CARPETA_ORDENES: '1H5KbHaWS0EzSrWY4Kk0B9CKyc8a31ayZ', // Drive: "Melideo 2026-2027"
   GMAIL_BUSQUEDA: '',                           // ej: 'from:finegans Melideo has:attachment' (vacío = no busca)
   NOTAS_POR_LOTE: 15,                           // cuántas notas por lote baja la app
@@ -54,7 +56,7 @@ function configurar() {
 }
 
 function mostrarLink() {
-  var url = ScriptApp.getService().getUrl();
+  var url = CFG.WEBAPP_URL || ScriptApp.getService().getUrl();
   var clave = PropertiesService.getScriptProperties().getProperty('CLAVE');
   if (!url || !clave) { SpreadsheetApp.getUi().alert('Primero "Configurar" y después Implementar como aplicación web.'); return; }
   var link = CFG.APP_URL + '#u=' + encodeURIComponent(url) + '&k=' + clave;
