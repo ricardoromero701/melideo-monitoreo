@@ -1,7 +1,7 @@
 /* Melideo · Monitoreo — app offline que sincroniza con la planilla de Google. */
 (function () {
   'use strict';
-  var VERSION = '1.2';
+  var VERSION = '1.3';
   var PREF = 'Nota - ';
   var $ = function (s, el) { return (el || document).querySelector(s); };
   var $$ = function (s, el) { return Array.prototype.slice.call((el || document).querySelectorAll(s)); };
@@ -65,6 +65,19 @@
       var a = { id: op.rid, pend: true };
       Object.keys(op.campos).forEach(function (k) { a[k] = k === 'fecha' ? isoACorta(op.campos[k]) : op.campos[k]; });
       f.aplic.push(a);
+    } else if (op.t === 'aplic_borrar') {
+      f.aplic = f.aplic.filter(function (x) { return x.id !== op.rid; });
+    } else if (op.t === 'aplic_mover') {
+      var im = -1;
+      f.aplic.forEach(function (x, k) { if (x.id === op.rid) im = k; });
+      if (im >= 0) {
+        var am = f.aplic.splice(im, 1)[0];
+        if (op.campos) Object.keys(op.campos).forEach(function (k) { am[k] = op.campos[k]; });
+        am.pend = true;
+        var ir = -1;
+        f.aplic.forEach(function (x, k) { if (x.id === op.ref) ir = k; });
+        if (ir < 0) f.aplic.splice(im, 0, am); else f.aplic.splice(op.pos === 'antes' ? ir : ir + 1, 0, am);
+      }
     } else if (op.t === 'receta_set') {
       f.recetas.forEach(function (r) { if (r.id === op.rid) { r.estado = op.estado; r.pend = true; } });
     } else if (op.t === 'hoja_nueva') {
@@ -300,9 +313,11 @@
       (seg !== 'recetas' ? '<button class="btn" id="nueva" style="flex:0 0 auto">+ Nueva</button>' : '') + '</div><div style="height:10px"></div>';
     if (seg === 'pend') {
       var p = lista.filter(function (a) { return a.estado !== 'Aplicada' && (a.estado || a.prior || a.lote); }).sort(ordenPend);
+      st.ordenAplic = p.map(function (a) { return a.id; });
       html += p.length ? p.map(cardAplic).join('') : '<p class="vacio">No hay pendientes.</p>';
     } else if (seg === 'todas') {
       var t = lista.slice(-120).reverse();
+      st.ordenAplic = t.map(function (a) { return a.id; });
       html += t.map(cardAplic).join('');
     } else {
       var rs = f.recetas.filter(function (r) { return !q || (r.lotes + ' ' + r.productos).toLowerCase().indexOf(q) >= 0; });
@@ -315,7 +330,7 @@
     var qi = $('#q');
     qi.addEventListener('input', function () { st.buscar = qi.value; var p2 = qi.selectionStart; render(); var n = $('#q'); n.focus(); n.setSelectionRange(p2, p2); });
     if ($('#nueva')) $('#nueva').addEventListener('click', function () { editarAplic(null); });
-    $$('.ap:not(.rec)', v).forEach(function (c) { c.addEventListener('click', function () { editarAplic(f.aplic.filter(function (a) { return a.id === c.dataset.id; })[0]); }); });
+    $$('.ap:not(.rec)', v).forEach(function (c) { c.addEventListener('click', function () { editarAplic(f.aplic.filter(function (a) { return a.id === c.dataset.id; })[0], seg); }); });
     $$('.rec', v).forEach(function (c) {
       c.addEventListener('click', function () {
         var r = f.recetas.filter(function (x) { return x.id === c.dataset.r; })[0];
@@ -333,12 +348,31 @@
     });
   }
 
-  function editarAplic(a) {
+  function moverAplic(a, dir, seg) {
+    var ids = st.ordenAplic || [], i = ids.indexOf(a.id), j = i + dir;
+    if (i < 0 || j < 0 || j >= ids.length) { toast(dir < 0 ? 'Ya está arriba de todo' : 'Ya está abajo de todo'); return false; }
+    var ref = vista().aplic.filter(function (x) { return x.id === ids[j]; })[0];
+    if (!ref) return false;
+    var op = { t: 'aplic_mover', rid: a.id, ref: ref.id };
+    if (seg === 'todas') op.pos = dir < 0 ? 'despues' : 'antes';
+    else {
+      op.pos = dir < 0 ? 'antes' : 'despues';
+      if ((ref.estado === 'Urgente') !== (a.estado === 'Urgente')) { toast('Las urgentes van siempre arriba: cambiale el estado'); return false; }
+      if (String(ref.prior || '') !== String(a.prior || '')) op.campos = { prior: String(ref.prior || '') };
+    }
+    encolar(op);
+    return true;
+  }
+  function editarAplic(a, seg) {
     var nueva = !a;
+    var puedeMover = !nueva && (seg === 'pend' || seg === 'todas') && (st.ordenAplic || []).indexOf(a.id) >= 0;
     a = a || { estado: '', prior: '' };
     var campos = { estado: a.estado || '', prior: a.prior || '' };
     var lotesOpts = vista().lotes.map(function (l) { return l.hoja; });
     modal('<h2>' + (nueva ? 'Nueva aplicación' : esc(a.lote) + (a.ord ? ' · OT ' + esc(a.ord) : '')) + '</h2>' +
+      (nueva ? '' : '<div class="fila" style="margin:-4px 0 6px">' +
+        (puedeMover ? '<button class="btn sec" id="a_up">↑ Subir</button><button class="btn sec" id="a_dn">↓ Bajar</button>' : '') +
+        '<button class="btn" id="a_del" style="background:#e02020">🗑 Eliminar</button></div>') +
       '<label>Estado</label><div class="est">' + [['Urgente', 'Urgente (pasar orden)'], ['Enviada', 'Enviada'], ['Aplicada', 'Aplicada'], ['', 'Sin estado']].map(function (e) {
         return '<button class="' + (e[0] || 'ninguno') + (campos.estado === e[0] ? ' on' : '') + '" data-e="' + e[0] + '">' + e[1] + '</button>';
       }).join('') + '</div>' +
@@ -353,8 +387,25 @@
       '<div><label>Contrat.</label><input id="a_contrat" value="' + esc(a.contrat || '') + '"></div></div>' +
       '<label>Obs</label><textarea id="a_obs" style="min-height:70px">' + esc(a.obs || '') + '</textarea>' +
       '<label>Receta (productos y dosis)</label><textarea id="a_receta" style="min-height:70px" placeholder="full control 50 cc&#10;glufosinato 2 lts…">' + esc(a.receta || '') + '</textarea>' +
-      '<div class="fila" style="margin-top:12px"><button class="btn sec" data-x="1">Cancelar</button><button class="btn" id="a_ok">Guardar</button></div>',
+      '<div class="fila" style="margin-top:12px"><button class="btn sec" data-x="1">Cancelar</button><button class="btn" id="a_ok">Guardar</button></div>' +
+      '',
       function (m, cerrar) {
+        function nuevoScript() { if ((base().v || 1) < 3) { toast('Primero hay que pegar el script nuevo en la planilla'); return false; } return true; }
+        if (!nueva) {
+          var conf = false;
+          $('#a_del', m).addEventListener('click', function () {
+            if (!nuevoScript()) return;
+            if (!conf) { conf = true; $('#a_del', m).textContent = 'Tocá de nuevo para confirmar'; return; }
+            encolar({ t: 'aplic_borrar', rid: a.id });
+            cerrar(); toast('Fila eliminada'); render();
+          });
+          if (puedeMover) [['#a_up', -1], ['#a_dn', 1]].forEach(function (x) {
+            $(x[0], m).addEventListener('click', function () {
+              if (!nuevoScript()) return;
+              if (moverAplic(a, x[1], seg)) { cerrar(); toast('Movida'); render(); }
+            });
+          });
+        }
         $$('.est button', m).forEach(function (b) { b.addEventListener('click', function () { campos.estado = b.dataset.e; $$('.est button', m).forEach(function (x) { x.classList.toggle('on', x === b); }); }); });
         $$('.pris button', m).forEach(function (b) { b.addEventListener('click', function () { campos.prior = b.dataset.p; $$('.pris button', m).forEach(function (x) { x.classList.toggle('on', x === b); }); }); });
         $('#a_lote', m).addEventListener('change', function () {

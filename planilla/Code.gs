@@ -249,6 +249,26 @@ function aplicarOp_(op) {
       ponerCampos_(sh2, fila2, op.campos);
       return 'nueva fila ' + fila2;
     }
+    case 'aplic_borrar': {
+      var shx = ss.getSheetByName(H.APLIC);
+      var fx = filaPorId_(shx, op.rid);
+      if (!fx) return 'ya no estaba';
+      shx.deleteRow(fx);
+      return 'Aplic fila ' + fx + ' borrada';
+    }
+    case 'aplic_mover': {
+      // op: {rid, ref, pos:'antes'|'despues', campos?}
+      var shm = ss.getSheetByName(H.APLIC);
+      var fm2 = filaPorId_(shm, op.rid);
+      if (!fm2) throw new Error('No encontré la fila de Aplic (¿la borraron?)');
+      if (op.campos) ponerCampos_(shm, fm2, op.campos);
+      var fr = filaPorId_(shm, op.ref);
+      if (!fr || fr === fm2) return 'sin mover';
+      var dest = op.pos === 'antes' ? fr : fr + 1;
+      if (dest === fm2 || dest === fm2 + 1) return 'sin mover';
+      shm.moveRows(shm.getRange(fm2, 1, 1, shm.getMaxColumns()), dest);
+      return 'Aplic fila ' + fm2 + ' → ' + dest;
+    }
     case 'receta_set': {
       var rs = ss.getSheetByName(H.REC);
       var v = rs.getRange(2, 5, Math.max(rs.getLastRow() - 1, 1), 1).getValues();
