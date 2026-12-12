@@ -1,0 +1,398 @@
+/**
+ * Melideo – Monitoreo. Script de la planilla (Google Sheets).
+ *
+ * Hace de puente entre la app del celular y esta planilla:
+ *  - doGet  : la app baja lotes, últimas notas, Aplic, recetas, órdenes y hojas de notas.
+ *  - doPost : la app sube lo que se cargó sin señal (cada carga tiene un ID y no se repite).
+ *  - Menú "Monitoreo": configurar, actualizar órdenes desde Drive/Gmail, link para el celular.
+ *
+ * Instalación: ver INSTRUCCIONES.md (Extensiones > Apps Script, pegar, Configurar, Implementar).
+ */
+
+// ---------- Configuración -------------------------------------------------------
+var CFG = {
+  APP_URL: 'https://ricardoromero701.github.io/melideo-monitoreo/', // dirección de la app
+  CARPETA_ORDENES: '1H5KbHaWS0EzSrWY4Kk0B9CKyc8a31ayZ', // Drive: "Melideo 2026-2027"
+  GMAIL_BUSQUEDA: '',                           // ej: 'from:finegans Melideo has:attachment' (vacío = no busca)
+  NOTAS_POR_LOTE: 15,                           // cuántas notas por lote baja la app
+  PREFIJO_NOTAS: 'Nota - '
+};
+var H = { APLIC: 'Aplic', LOTES: 'Lotes', MOTO: 'Moto', ORD: 'Órdenes', REC: 'Recetas', SYNC: '_sync' };
+// columnas de Aplic (1 = A)
+var AC = { prior: 1, estado: 2, ord: 3, lote: 4, has: 5, aplicar: 6, fecha: 7, contrat: 8, obs: 9, incorp: 10, receta: 11, id: 12, mod: 13 };
+var APLIC_HEAD = ['Prior.', 'Estado', 'Ord', 'lote', 'has', 'Aplicar', 'fecha de Aplicacion', 'contrat.', 'obs', 'incorp.', 'Receta', 'ID', 'Modificado'];
+
+// ---------- Menú ----------------------------------------------------------------
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('Monitoreo')
+    .addItem('1. Configurar (primera vez)', 'configurar')
+    .addItem('Link para el celular', 'mostrarLink')
+    .addItem('Actualizar órdenes ahora', 'actualizarOrdenes')
+    .addItem('Repintar colores de Aplic', 'formatoAplic')
+    .addToUi();
+}
+
+function configurar() {
+  var ss = SpreadsheetApp.getActive();
+  var props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('CLAVE')) props.setProperty('CLAVE', Utilities.getUuid().replace(/-/g, '').slice(0, 10));
+  hoja_(H.SYNC, ['ID op', 'Recibido', 'Tipo', 'Detalle']).hideSheet();
+  hoja_(H.MOTO, ['Fecha', 'Texto', 'Repartido a', 'Cargado', 'ID']);
+  hoja_(H.ORD, ['N°', 'Fecha', 'Labor', 'Lotes', 'Productos (dosis/ha)', 'Obs', 'Archivo', 'Link', 'Origen', 'Subida']);
+  hoja_(H.REC, ['Lotes', 'Productos', 'Estado', 'Fila original', 'ID']);
+  var a = hoja_(H.APLIC, APLIC_HEAD);
+  asegurarIds_();
+  formatoAplic();
+  // disparador: órdenes cada 6 horas
+  var ya = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'actualizarOrdenes'; });
+  if (!ya) ScriptApp.newTrigger('actualizarOrdenes').timeBased().everyHours(6).create();
+  actualizarOrdenes();
+  var url = ScriptApp.getService().getUrl();
+  SpreadsheetApp.getUi().alert('Listo.\n\nClave de la app: ' + props.getProperty('CLAVE') +
+    (url ? '\n\nYa está implementada. Usá "Link para el celular".' :
+      '\n\nAhora: Implementar > Nueva implementación > Aplicación web\n(Ejecutar como: yo · Acceso: cualquier usuario).\nDespués usá "Link para el celular".'));
+}
+
+function mostrarLink() {
+  var url = ScriptApp.getService().getUrl();
+  var clave = PropertiesService.getScriptProperties().getProperty('CLAVE');
+  if (!url || !clave) { SpreadsheetApp.getUi().alert('Primero "Configurar" y después Implementar como aplicación web.'); return; }
+  var link = CFG.APP_URL + '#u=' + encodeURIComponent(url) + '&k=' + clave;
+  var html = HtmlService.createHtmlOutput(
+    '<div style="font:14px Arial">Abrí este link en el celular (mandátelo por WhatsApp o mail):<br><br>' +
+    '<a target="_blank" href="' + link + '">' + link + '</a><br><br>' +
+    '<img src="https://quickchart.io/qr?size=220&text=' + encodeURIComponent(link) + '"><br>' +
+    '<small>O escaneá el código con la cámara del celular.</small></div>').setWidth(460).setHeight(420);
+  SpreadsheetApp.getUi().showModalDialog(html, 'App de monitoreo');
+}
+
+function formatoAplic() {
+  var sh = SpreadsheetApp.getActive().getSheetByName(H.APLIC);
+  var n = Math.max(sh.getMaxRows(), 2000);
+  if (sh.getMaxRows() < n) sh.insertRowsAfter(sh.getMaxRows(), n - sh.getMaxRows());
+  var rng = sh.getRange(2, 1, n - 1, 11);
+  var reglas = sh.getConditionalFormatRules().filter(function (r) {
+    var f = r.getBooleanCondition() && r.getBooleanCondition().getCriteriaValues()[0];
+    return !(typeof f === 'string' && /\$B2=/.test(f));
+  });
+  function regla(est, fondo, letra) {
+    var b = SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=$B2="' + est + '"').setBackground(fondo).setRanges([rng]);
+    if (letra) b.setFontColor(letra).setBold(true);
+    return b.build();
+  }
+  reglas.push(regla('Urgente', '#ff0000', '#ffffff'), regla('Enviada', '#ffff00'), regla('Aplicada', '#d7e4bd'));
+  sh.setConditionalFormatRules(reglas);
+  sh.getRange(2, AC.estado, n - 1, 1).setDataValidation(SpreadsheetApp.newDataValidation()
+    .requireValueInList(['Urgente', 'Enviada', 'Aplicada'], true).setAllowInvalid(true).build());
+  sh.getRange(2, AC.prior, n - 1, 1).setDataValidation(SpreadsheetApp.newDataValidation()
+    .requireValueInList(['1', '2', '3'], true).setAllowInvalid(true).build());
+  sh.hideColumns(AC.id);
+}
+
+// ---------- Web: lectura ----------------------------------------------------------
+function doGet(e) {
+  try {
+    clave_(e.parameter.k);
+    return json_(foto_());
+  } catch (err) {
+    return json_({ ok: false, error: String(err.message || err) });
+  }
+}
+
+function foto_() {
+  var ss = SpreadsheetApp.getActive();
+  asegurarIds_();
+  var lot = leerLotes_();
+  var notas = {};
+  lot.lotes.forEach(function (l) { notas[l.hoja] = ultimasNotas_(l.hoja, CFG.NOTAS_POR_LOTE); });
+
+  var a = ss.getSheetByName(H.APLIC);
+  var av = a.getRange(1, 1, Math.max(a.getLastRow(), 1), APLIC_HEAD.length).getValues();
+  var aplic = [];
+  for (var i = 1; i < av.length; i++) {
+    var r = av[i];
+    if (!r[AC.id - 1]) { if (aplic.length && aplic[aplic.length - 1].sep !== true) aplic.push({ sep: true }); continue; }
+    aplic.push({
+      id: String(r[AC.id - 1]), prior: s_(r[AC.prior - 1]), estado: s_(r[AC.estado - 1]), ord: s_(r[AC.ord - 1]),
+      lote: s_(r[AC.lote - 1]), has: s_(r[AC.has - 1]), aplicar: s_(r[AC.aplicar - 1]), fecha: s_(r[AC.fecha - 1]),
+      contrat: s_(r[AC.contrat - 1]), obs: s_(r[AC.obs - 1]), incorp: s_(r[AC.incorp - 1]), receta: s_(r[AC.receta - 1])
+    });
+  }
+
+  var rec = [];
+  var rs = ss.getSheetByName(H.REC);
+  if (rs && rs.getLastRow() > 1) rs.getRange(2, 1, rs.getLastRow() - 1, 5).getValues().forEach(function (r) {
+    if (r[0] || r[1]) rec.push({ lotes: s_(r[0]), productos: s_(r[1]), estado: s_(r[2]), id: s_(r[4]) });
+  });
+
+  var ord = [];
+  var os = ss.getSheetByName(H.ORD);
+  if (os && os.getLastRow() > 1) os.getRange(2, 1, Math.min(os.getLastRow() - 1, 300), 10).getValues().forEach(function (r) {
+    if (r[0]) ord.push({ n: s_(r[0]), fecha: s_(r[1]), labor: s_(r[2]), lotes: s_(r[3]), productos: s_(r[4]), obs: s_(r[5]), archivo: s_(r[6]), link: s_(r[7]), origen: s_(r[8]) });
+  });
+
+  var moto = [];
+  var ms = ss.getSheetByName(H.MOTO);
+  if (ms && ms.getLastRow() > 1) {
+    var n = Math.min(ms.getLastRow() - 1, 20);
+    ms.getRange(ms.getLastRow() - n + 1, 1, n, 3).getValues().reverse().forEach(function (r) {
+      moto.push({ f: s_(r[0]), texto: s_(r[1]), repartido: s_(r[2]) });
+    });
+  }
+
+  var hojasNotas = ss.getSheets().filter(function (sh) { return sh.getName().indexOf(CFG.PREFIJO_NOTAS) === 0; })
+    .map(function (sh) {
+      var nom = sh.getName().slice(CFG.PREFIJO_NOTAS.length);
+      var lr = sh.getLastRow(), k = Math.min(Math.max(lr - 1, 0), 30);
+      var ult = k ? sh.getRange(lr - k + 1, 1, k, 2).getValues().reverse().map(function (r) { return { f: s_(r[0]), texto: s_(r[1]) }; }) : [];
+      return { nombre: nom, notas: ult };
+    });
+
+  return { ok: true, ts: new Date().toISOString(), lotes: lot.lotes, grupos: lot.grupos, notas: notas, aplic: aplic,
+    recetas: rec, ordenes: ord, moto: moto, hojasNotas: hojasNotas };
+}
+
+function leerLotes_() {
+  var sh = SpreadsheetApp.getActive().getSheetByName(H.LOTES);
+  var v = sh.getDataRange().getValues();
+  var lotes = [], grupos = [], modo = 'lotes';
+  for (var i = 1; i < v.length; i++) {
+    var r = v[i];
+    if (String(r[0]).trim() === 'Grupo') { modo = 'grupos'; continue; }
+    if (!r[0]) continue;
+    if (modo === 'lotes') lotes.push({ hoja: String(r[0]), has: s_(r[1]), cultivo: s_(r[2]), genetica: s_(r[3]), orden: s_(r[4]), alias: s_(r[5]) });
+    else grupos.push({ nombre: String(r[0]), hojas: String(r[1]).split('+').map(function (x) { return x.trim(); }).filter(String), alias: s_(r[5]) });
+  }
+  return { lotes: lotes, grupos: grupos };
+}
+
+function ultimasNotas_(nombre, n) {
+  var sh = SpreadsheetApp.getActive().getSheetByName(nombre);
+  if (!sh) return [];
+  var lr = sh.getLastRow();
+  if (lr < 2) return [];
+  var k = Math.min(lr - 1, n * 3);
+  var v = sh.getRange(lr - k + 1, 1, k, 3).getValues();
+  var out = [];
+  for (var i = v.length - 1; i >= 0 && out.length < n; i--) {
+    if (v[i][0] === '' && v[i][1] === '' && v[i][2] === '') continue;
+    out.push({ f: s_(v[i][0]), ac: s_(v[i][1]), obs: s_(v[i][2]) });
+  }
+  return out;
+}
+
+// ---------- Web: escritura --------------------------------------------------------
+function doPost(e) {
+  var lock = LockService.getScriptLock();
+  try {
+    var body = JSON.parse(e.postData.contents);
+    clave_(body.k);
+    lock.waitLock(25000);
+    var hechos = yaHechos_();
+    var ok = [], errores = [];
+    (body.ops || []).forEach(function (op) {
+      if (hechos[op.id]) { ok.push(op.id); return; }
+      try {
+        var det = aplicarOp_(op);
+        registrar_(op, det);
+        hechos[op.id] = true;
+        ok.push(op.id);
+      } catch (err) {
+        errores.push({ id: op.id, error: String(err.message || err) });
+      }
+    });
+    SpreadsheetApp.flush();
+    var resp = { ok: true, hechos: ok, errores: errores };
+    if (body.foto) resp.foto = foto_();
+    return json_(resp);
+  } catch (err) {
+    return json_({ ok: false, error: String(err.message || err) });
+  } finally {
+    try { lock.releaseLock(); } catch (x) {}
+  }
+}
+
+function aplicarOp_(op) {
+  var ss = SpreadsheetApp.getActive();
+  switch (op.t) {
+    case 'nota': {
+      notaLote_(op.hoja, op.f, op.ac, op.obs);
+      return op.hoja + ': ' + (op.obs || '').slice(0, 60);
+    }
+    case 'moto': {
+      var ms = ss.getSheetByName(H.MOTO);
+      var a = [];
+      (op.partes || []).forEach(function (p) {
+        (p.hojas || []).forEach(function (h) { notaLote_(h, op.f, p.ac || '', p.obs + ' (moto)'); a.push(h); });
+      });
+      ms.appendRow([fecha_(op.f), op.texto, a.filter(function (x, i) { return a.indexOf(x) === i; }).join(', '), new Date(), op.id]);
+      ms.getRange(ms.getLastRow(), 1).setNumberFormat('dd/mm/yy');
+      ms.getRange(ms.getLastRow(), 4).setNumberFormat('dd/mm/yy hh:mm');
+      return a.join(', ');
+    }
+    case 'aplic_set': {
+      var sh = ss.getSheetByName(H.APLIC);
+      var fila = filaPorId_(sh, op.rid);
+      if (!fila) throw new Error('No encontré la fila de Aplic (¿la borraron?)');
+      ponerCampos_(sh, fila, op.campos);
+      return 'fila ' + fila + ' ' + JSON.stringify(op.campos).slice(0, 80);
+    }
+    case 'aplic_nueva': {
+      var sh2 = ss.getSheetByName(H.APLIC);
+      var lr = ultimaFilaConDatos_(sh2);
+      var fila2 = lr + 1;
+      if (fila2 > sh2.getMaxRows()) sh2.insertRowsAfter(sh2.getMaxRows(), 50);
+      sh2.getRange(fila2, AC.id).setValue(op.rid);
+      ponerCampos_(sh2, fila2, op.campos);
+      return 'nueva fila ' + fila2;
+    }
+    case 'receta_set': {
+      var rs = ss.getSheetByName(H.REC);
+      var v = rs.getRange(2, 5, Math.max(rs.getLastRow() - 1, 1), 1).getValues();
+      for (var i = 0; i < v.length; i++) if (String(v[i][0]) === op.rid) { rs.getRange(i + 2, 3).setValue(op.estado); return 'receta ' + op.estado; }
+      throw new Error('Receta no encontrada');
+    }
+    case 'hoja_nueva': {
+      var nom = CFG.PREFIJO_NOTAS + String(op.nombre).replace(/[\[\]\*\?\/\\:]/g, ' ').trim().slice(0, 80);
+      hoja_(nom, ['Fecha', 'Nota', 'Cargado']);
+      return nom;
+    }
+    case 'nota_libre': {
+      var nom2 = CFG.PREFIJO_NOTAS + op.hoja;
+      var sh3 = hoja_(nom2, ['Fecha', 'Nota', 'Cargado']);
+      sh3.appendRow([fecha_(op.f), op.texto, new Date()]);
+      sh3.getRange(sh3.getLastRow(), 1).setNumberFormat('dd/mm/yy');
+      sh3.getRange(sh3.getLastRow(), 3).setNumberFormat('dd/mm/yy hh:mm');
+      sh3.getRange(sh3.getLastRow(), 2).setWrap(true);
+      return nom2;
+    }
+  }
+  throw new Error('Tipo de carga desconocido: ' + op.t);
+}
+
+function notaLote_(hoja, f, ac, obs) {
+  var sh = SpreadsheetApp.getActive().getSheetByName(hoja);
+  if (!sh) throw new Error('No existe la hoja del lote "' + hoja + '"');
+  var fila = ultimaFilaConDatos_(sh, 3) + 1;
+  if (fila > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 20);
+  sh.getRange(fila, 1, 1, 3).setValues([[fecha_(f), ac || '', obs || '']]);
+  sh.getRange(fila, 1).setNumberFormat('dd/mm/yy');
+}
+
+function ponerCampos_(sh, fila, c) {
+  Object.keys(c || {}).forEach(function (k) {
+    if (!AC[k] || k === 'id' || k === 'mod') return;
+    var val = c[k];
+    if (k === 'fecha' && /^\d{4}-\d{2}-\d{2}$/.test(val)) { sh.getRange(fila, AC[k]).setValue(fecha_(val)).setNumberFormat('dd/mm/yy'); return; }
+    if (k === 'prior' && /^[123]$/.test(String(val))) val = Number(val);
+    if ((k === 'has' || k === 'ord') && /^\d+([.,]\d+)?$/.test(String(val))) val = Number(String(val).replace(',', '.'));
+    sh.getRange(fila, AC[k]).setValue(val === undefined ? '' : val);
+  });
+  sh.getRange(fila, AC.mod).setValue(new Date()).setNumberFormat('dd/mm/yy hh:mm');
+}
+
+// ---------- Órdenes (Drive + Gmail) ---------------------------------------------------
+function actualizarOrdenes() {
+  var sh = SpreadsheetApp.getActive().getSheetByName(H.ORD);
+  var v = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 10).getValues() : [];
+  var porNum = {};
+  v.forEach(function (r, i) { if (r[0]) porNum[String(r[0])] = i; });
+  var nuevas = [];
+  function agregar(num, nombre, link, origen, subida) {
+    var m = nombre.match(/OT[_ ]?\d+[_ ]?(.*?)\.pdf$/i);
+    var partes = (m ? m[1] : '').split('_');
+    if (porNum[num] !== undefined) {
+      var r = v[porNum[num]];
+      if (!r[7] && link) { sh.getRange(porNum[num] + 2, 7, 1, 4).setValues([[nombre, link, origen, subida]]); }
+      return;
+    }
+    porNum[num] = -1;
+    nuevas.push([Number(num), '', '', partes[0] || '', partes.slice(1).join(' '), '', nombre, link, origen, subida]);
+  }
+  if (CFG.CARPETA_ORDENES) {
+    var it = DriveApp.getFolderById(CFG.CARPETA_ORDENES).getFiles();
+    while (it.hasNext()) {
+      var f = it.next(), m = f.getName().match(/^OT[_ ]?(\d{3,5})/i);
+      if (m) agregar(m[1], f.getName(), f.getUrl(), 'Drive', f.getDateCreated());
+    }
+  }
+  if (CFG.GMAIL_BUSQUEDA) {
+    GmailApp.search(CFG.GMAIL_BUSQUEDA, 0, 100).forEach(function (th) {
+      th.getMessages().forEach(function (msg) {
+        msg.getAttachments().forEach(function (at) {
+          var m2 = at.getName().match(/OT[_ ]?(\d{3,5})/i);
+          if (m2) agregar(m2[1], at.getName(), th.getPermalink(), 'Gmail', msg.getDate());
+        });
+      });
+    });
+  }
+  if (nuevas.length) {
+    sh.getRange(sh.getLastRow() + 1, 1, nuevas.length, 10).setValues(nuevas);
+    sh.getRange(2, 10, sh.getLastRow() - 1, 1).setNumberFormat('dd/mm/yy');
+  }
+  if (sh.getLastRow() > 2) sh.getRange(2, 1, sh.getLastRow() - 1, 10).sort({ column: 1, ascending: false });
+  return nuevas.length;
+}
+
+// ---------- Utilidades -------------------------------------------------------------
+function clave_(k) {
+  var c = PropertiesService.getScriptProperties().getProperty('CLAVE');
+  if (!c || k !== c) throw new Error('Clave incorrecta');
+}
+function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+function hoja_(nombre, head) {
+  var ss = SpreadsheetApp.getActive();
+  var sh = ss.getSheetByName(nombre);
+  if (!sh) {
+    sh = ss.insertSheet(nombre);
+    sh.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold').setBackground('#f2f2f2');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+function yaHechos_() {
+  var sh = hoja_(H.SYNC, ['ID op', 'Recibido', 'Tipo', 'Detalle']);
+  var o = {};
+  if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues().forEach(function (r) { o[r[0]] = true; });
+  return o;
+}
+function registrar_(op, det) {
+  SpreadsheetApp.getActive().getSheetByName(H.SYNC).appendRow([op.id, new Date(), op.t, String(det || '').slice(0, 200)]);
+}
+function filaPorId_(sh, id) {
+  var v = sh.getRange(1, AC.id, sh.getLastRow(), 1).getValues();
+  for (var i = 1; i < v.length; i++) if (String(v[i][0]) === String(id)) return i + 1;
+  return 0;
+}
+function ultimaFilaConDatos_(sh, ncol) {
+  var lr = sh.getLastRow();
+  if (lr < 1) return 1;
+  var v = sh.getRange(1, 1, lr, ncol || 11).getValues();
+  for (var i = v.length - 1; i >= 0; i--) if (v[i].some(function (x) { return x !== '' && x !== null; })) return i + 1;
+  return 1;
+}
+function asegurarIds_() {
+  // filas cargadas a mano en la planilla: les pongo ID para que la app las pueda editar
+  var sh = SpreadsheetApp.getActive().getSheetByName(H.APLIC);
+  var lr = sh.getLastRow();
+  if (lr < 2) return;
+  var v = sh.getRange(2, 1, lr - 1, AC.id).getValues();
+  var cambios = false;
+  var ids = v.map(function (r) {
+    var tiene = r.slice(0, 11).some(function (x) { return x !== '' && x !== null; });
+    if (tiene && !r[AC.id - 1]) { cambios = true; return ['a' + Utilities.getUuid().slice(0, 7)]; }
+    return [r[AC.id - 1]];
+  });
+  if (cambios) sh.getRange(2, AC.id, ids.length, 1).setValues(ids);
+}
+function fecha_(f) {
+  if (f instanceof Date) return f;
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(f || '');
+  if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12);
+  return f || new Date();
+}
+function s_(x) {
+  if (x === null || x === undefined) return '';
+  if (x instanceof Date) return Utilities.formatDate(x, Session.getScriptTimeZone(), 'dd/MM/yy');
+  return String(x);
+}
